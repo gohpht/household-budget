@@ -719,6 +719,17 @@ function App() {
         if (data.assetValues) setAssetValues(data.assetValues);
     };
 
+
+    // 이미 로그인된 상태로 앱 시작 시 초기 데이터 로드
+    useEffect(() => {
+        if (!isLoggedIn || !accessCode || loaded) return;
+        loadFromSupabase(accessCode).then(remote => {
+            if (remote) applyData(remote);
+            setLoaded(true);
+        }).catch(() => {
+            setLoaded(true);
+        });
+    }, []);
     const handleLogin = async (code) => {
         const remote = await loadFromSupabase(code);
         if (remote) applyData(remote);
