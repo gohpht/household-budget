@@ -701,7 +701,12 @@ function App() {
 
     const showToast = (msg) => { setToastMsg(msg); setTimeout(()=>setToastMsg(""),2200); };
 
-    const getAppData = () => ({ ownerLabels, incomeCats, expenseCats, assetCats, goal, ledgerData, assetValues });
+    const stateRef = useRef({});
+    useEffect(() => {
+        stateRef.current = { ownerLabels, incomeCats, expenseCats, assetCats, goal, ledgerData, assetValues };
+    });
+
+    const getAppData = () => stateRef.current;
 
     const applyData = (data) => {
         if (!data) return;
