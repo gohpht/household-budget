@@ -1,0 +1,829 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>우리 부부 가계부</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: { extend: { colors: { brand: { 50:'#eef2ff',100:'#e0e7ff',500:'#6366f1',600:'#4f46e5',700:'#4338ca',800:'#3730a3' } } } }
+        }
+    </script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js" crossorigin></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js" crossorigin></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.22.20/babel.min.js"></script>
+    <style>
+        input::-webkit-outer-spin-button, input::-webkit-inner-spin-button { -webkit-appearance:none; margin:0; }
+        input[type=number] { -moz-appearance:textfield; }
+        @keyframes fadeUp { from{opacity:0;transform:translateY(10px)} to{opacity:1;transform:translateY(0)} }
+        .fade-up { animation:fadeUp 0.22s ease; }
+        @keyframes toastIn { from{opacity:0;transform:translateY(20px)} to{opacity:1;transform:translateY(0)} }
+        .toast-in { animation:toastIn 0.2s ease; }
+        ::-webkit-scrollbar { width:4px; height:4px; }
+        ::-webkit-scrollbar-thumb { background:#cbd5e1; border-radius:4px; }
+        .ring-focus:focus { outline:none; box-shadow:0 0 0 2px #6366f1; }
+    </style>
+</head>
+<body class="bg-slate-100 text-slate-800 font-sans antialiased">
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect, useMemo, useRef } = React;
+
+// ─── Supabase ────────────────────────────────────────────────────────────
+const SUPABASE_URL = "https://vcqoxtuovjgdmfbvgsrg.supabase.co";
+const SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InZjcW94dHVvdmpnZG1mYnZnc3JnIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODAzMzIxMzQsImV4cCI6MjA5NTkwODEzNH0.0nQ2j3WU6ZvZZRYq2sQwWxAw4WZ3HzLnXzOzWF5O2RY";
+const TABLE = "household_data";
+
+const sbFetch = async (method, body = null, query = "") => {
+    const res = await fetch(`${SUPABASE_URL}/rest/v1/${TABLE}${query}`, {
+        method,
+        headers: {
+            "apikey": SUPABASE_KEY,
+            "Authorization": `Bearer ${SUPABASE_KEY}`,
+            "Content-Type": "application/json",
+            "Prefer": method === "POST" ? "resolution=merge-duplicates,return=representation" : "return=representation"
+        },
+        body: body ? JSON.stringify(body) : null
+    });
+    if (!res.ok) { const e = await res.text(); throw new Error(e); }
+    const text = await res.text();
+    return text ? JSON.parse(text) : null;
+};
+
+const loadFromSupabase = async (code) => {
+    const rows = await sbFetch("GET", null, `?code=eq.${encodeURIComponent(code)}&select=data&limit=1`);
+    return rows && rows.length > 0 ? rows[0].data : null;
+};
+
+const saveToSupabase = async (code, data) => {
+    await sbFetch("POST", { code, data }, "");
+};
+
+// ─── 유틸 ────────────────────────────────────────────────────────────────
+const parseMoneyValue = (val) => {
+    if (!val && val !== 0) return 0;
+    const raw = val.toString().replace(/,/g,"").trim();
+    if (!raw || raw==="-") return 0;
+    let total=0, hasUnit=false;
+    const eok = raw.match(/(-?\d+(?:\.\d+)?)억/);
+    if (eok) { total += Number(eok[1])*100000000; hasUnit=true; }
+    const man = raw.match(/(-?\d+(?:\.\d+)?)만/);
+    if (man) { total += Number(man[1])*10000; hasUnit=true; }
+    if (hasUnit) return Math.round(total);
+    const n = Number(raw.replace(/[^0-9.-]/g,""));
+    return isFinite(n) ? Math.round(n) : 0;
+};
+const fmt = (n) => {
+    if (!n && n!==0) return "0";
+    const p=Number(n);
+    return p%1===0 ? p.toLocaleString('ko-KR') : p.toLocaleString('ko-KR',{minimumFractionDigits:0,maximumFractionDigits:2});
+};
+const fmtSign = (n) => {
+    const p=Number(n)||0;
+    const abs=Math.abs(p).toLocaleString('ko-KR',{minimumFractionDigits:0,maximumFractionDigits:2});
+    return p>0?`+${abs}`:p<0?`-${abs}`:"0";
+};
+const fmtKorean = (val) => {
+    const n=parseMoneyValue(val); if(!n) return "";
+    const abs=Math.abs(n), sign=n<0?"-":"";
+    if(abs>=100000000){const e=abs/100000000;return `약 ${sign}${Number.isInteger(e)?e:e.toFixed(2).replace(/\.?0+$/,"")}억`;}
+    if(abs>=10000){const m=abs/10000;return `약 ${sign}${Number.isInteger(m)?m:m.toFixed(1).replace(/\.?0+$/,"")}만`;}
+    return `${sign}${abs.toLocaleString('ko-KR')}원`;
+};
+const getCurrentYM = () => { const d=new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`; };
+const gen12Months = (baseYM) => {
+    const list=[];
+    const [y,m]=(baseYM||getCurrentYM()).split('-').map(Number);
+    for(let i=11;i>=0;i--){const d=new Date(y,m-1-i,1);list.push(`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`);}
+    return list;
+};
+const ASSET_COLORS = {
+    "주식(ISA)":"#10b981","주식(직투)":"#3b82f6","주식(IRP)":"#14b8a6",
+    "주식(개인연금)":"#06b6d4","주택청약":"#a855f7","현금":"#f59e0b",
+    "보증금":"#818cf8","부동산":"#f97316","기타":"#64748b"
+};
+const LOCAL_CODE_KEY = "kjh_household_code";
+
+// ─── 기본값 ──────────────────────────────────────────────────────────────
+const DEFAULT_OWNER_LABELS = {"A":"쫑","B":"꽁","공용":"공용"};
+const DEFAULT_EXPENSE_CATS = [
+    {id:"cat_1",name:"대출이자",type:"고정비",target:200000},
+    {id:"cat_2",name:"관리비",type:"고정비",target:100000},
+    {id:"cat_3",name:"식비/외식",type:"변동비",target:500000},
+    {id:"cat_4",name:"교통/주유비",type:"변동비",target:150000},
+    {id:"cat_5",name:"통신/구독료",type:"고정비",target:100000},
+    {id:"cat_6",name:"부부 용돈",type:"고정비",target:300000},
+    {id:"cat_7",name:"기타",type:"변동비",target:200000},
+];
+const DEFAULT_INCOME_CATS = [
+    {id:"inc_1",name:"A 수입",owner:"A"},
+    {id:"inc_2",name:"B 수입",owner:"B"},
+];
+const DEFAULT_ASSET_CATS = [
+    {id:"ast_1",owner:"공용",category:"보증금",name:"전세 보증금",mode:"byPrincipal"},
+    {id:"ast_2",owner:"A",category:"주식(ISA)",name:"A ISA 계좌",mode:"byProfit"},
+    {id:"ast_3",owner:"A",category:"주식(직투)",name:"A 해외주식",mode:"byProfit"},
+    {id:"ast_4",owner:"B",category:"주식(ISA)",name:"B ISA 계좌",mode:"byProfit"},
+    {id:"ast_5",owner:"B",category:"현금",name:"B 파킹통장",mode:"byPrincipal"},
+    {id:"ast_6",owner:"A",category:"현금",name:"A 파킹통장",mode:"byPrincipal"},
+];
+const DEFAULT_GOAL = {amount:500000000,year:2028,month:12,title:"자산 목표"};
+
+// ─── 공통 컴포넌트 ────────────────────────────────────────────────────────
+const MoneyInput = ({value, onChange, placeholder="0", className=""}) => {
+    const [disp, setDisp] = useState("");
+    useEffect(()=>{
+        if(!value && value!==0){setDisp("");return;}
+        const n=Number(value);
+        setDisp(n===0?"":n.toLocaleString('ko-KR'));
+    },[value]);
+    const handleChange = (e) => {
+        const raw=e.target.value.replace(/,/g,"");
+        if(raw===""||raw==="-"){setDisp(raw);onChange(0);return;}
+        const n=parseMoneyValue(raw);
+        setDisp(n===0?raw:n.toLocaleString('ko-KR'));
+        onChange(n);
+    };
+    return <input type="text" inputMode="numeric" value={disp} onChange={handleChange} placeholder={placeholder} className={`ring-focus ${className}`}/>;
+};
+
+const ProgressBar = ({value,max,color="#6366f1"}) => {
+    const pct=max>0?Math.min(100,(value/max)*100):0;
+    return <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden mt-1.5">
+        <div style={{width:`${pct}%`,background:pct>=100?"#ef4444":color}} className="h-full rounded-full transition-all duration-500"/>
+    </div>;
+};
+
+const Modal = ({open,title,message,onConfirm,onCancel}) => {
+    if(!open) return null;
+    return <div className="fixed inset-0 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm z-[100] px-4">
+        <div className="bg-white rounded-3xl p-6 shadow-2xl max-w-xs w-full text-center space-y-4">
+            <div className="w-12 h-12 bg-indigo-50 text-indigo-600 rounded-2xl flex items-center justify-center mx-auto text-xl">
+                <i className="fa-solid fa-circle-question"/>
+            </div>
+            <div><h4 className="font-extrabold text-base">{title}</h4>
+                {message&&<p className="text-xs text-slate-500 mt-1 leading-relaxed">{message}</p>}
+            </div>
+            <div className="grid grid-cols-2 gap-2 pt-1">
+                <button onClick={onCancel} className="py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold text-xs rounded-xl cursor-pointer transition">취소</button>
+                <button onClick={onConfirm} className="py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs rounded-xl cursor-pointer transition">확인</button>
+            </div>
+        </div>
+    </div>;
+};
+
+// ─── 로그인 화면 ──────────────────────────────────────────────────────────
+function LoginScreen({onLogin}) {
+    const [code, setCode] = useState("");
+    const [loading, setLoading] = useState(false);
+    const [error, setError] = useState("");
+
+    const handleLogin = async () => {
+        const trimmed = code.trim();
+        if (!trimmed) { setError("코드를 입력해줘"); return; }
+        setLoading(true); setError("");
+        try {
+            // 없으면 새로 생성, 있으면 기존 로드
+            await onLogin(trimmed);
+        } catch(e) {
+            setError("연결 실패: " + e.message);
+        } finally { setLoading(false); }
+    };
+
+    return (
+        <div className="min-h-screen bg-gradient-to-br from-indigo-50 to-slate-100 flex items-center justify-center px-6">
+            <div className="w-full max-w-sm space-y-6">
+                <div className="text-center">
+                    <div className="w-16 h-16 bg-indigo-600 rounded-2xl flex items-center justify-center mx-auto mb-4 shadow-lg">
+                        <i className="fa-solid fa-piggy-bank text-white text-2xl"/>
+                    </div>
+                    <h1 className="text-2xl font-extrabold text-slate-800">우리 부부 가계부</h1>
+                    <p className="text-sm text-slate-400 mt-1">공유 코드로 두 기기에서 함께 써요</p>
+                </div>
+                <div className="bg-white rounded-3xl p-6 shadow-sm border border-slate-100 space-y-4">
+                    <div>
+                        <div className="text-xs font-bold text-slate-500 mb-2">공유 코드 입력</div>
+                        <input
+                            value={code} onChange={e=>setCode(e.target.value)}
+                            onKeyDown={e=>e.key==="Enter"&&handleLogin()}
+                            placeholder="예: ourhouse2024"
+                            className="w-full px-4 py-3 border border-slate-200 rounded-2xl text-sm font-bold ring-focus"
+                            autoFocus
+                        />
+                        {error && <div className="text-xs text-red-500 mt-1.5 font-semibold">{error}</div>}
+                    </div>
+                    <button onClick={handleLogin} disabled={loading}
+                        className="w-full py-3.5 bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-sm rounded-2xl cursor-pointer transition disabled:opacity-50 flex items-center justify-center gap-2">
+                        {loading ? <><i className="fa-solid fa-spinner fa-spin"/>연결 중...</> : <><i className="fa-solid fa-arrow-right-to-bracket"/>입장하기</>}
+                    </button>
+                </div>
+                <p className="text-center text-[11px] text-slate-400 leading-relaxed">
+                    처음이면 새 코드를 입력하면 돼.<br/>같은 코드를 쓰면 기기 간 실시간 동기화 됨.
+                </p>
+            </div>
+        </div>
+    );
+}
+
+// ─── 대시보드 ─────────────────────────────────────────────────────────────
+function DashboardTab({selectedMonth,ledgerData,assetValues,assetCats,incomeCats,expenseCats,goal,ownerLabels,chartMonths,setChartMonths}) {
+    const ownerLabel = k => ownerLabels[k]||k;
+    const monthData = ledgerData[selectedMonth]||{};
+    const incomeData = monthData.income||{};
+    const expenseData = monthData.expense||{};
+    const totalIncome = incomeCats.reduce((s,c)=>s+parseMoneyValue(incomeData[c.id]||0),0);
+    const totalExpense = expenseCats.reduce((s,c)=>s+parseMoneyValue(expenseData[c.id]?.actual||0),0);
+    const balance = totalIncome-totalExpense;
+    const savingRate = totalIncome>0?Math.round((balance/totalIncome)*100):0;
+    const assetMonth = assetValues[selectedMonth]||{};
+    const totalAsset = assetCats.reduce((s,a)=>{
+        const row=assetMonth[a.id]||{};
+        return s+(a.mode==="byProfit"?parseMoneyValue(row.valuation||0):parseMoneyValue(row.principal||0)-parseMoneyValue(row.debt||0));
+    },0);
+    const goalPct = goal.amount>0?Math.min(100,(totalAsset/goal.amount)*100):0;
+    const months12 = gen12Months(selectedMonth);
+    const chartData = months12.slice(-chartMonths).map(ym=>{
+        const d=ledgerData[ym]||{};
+        const inc=incomeCats.reduce((s,c)=>s+parseMoneyValue((d.income||{})[c.id]||0),0);
+        const exp=expenseCats.reduce((s,c)=>s+parseMoneyValue(((d.expense||{})[c.id]||{}).actual||0),0);
+        const ad=assetValues[ym]||{};
+        const ast=assetCats.reduce((s,a)=>{const row=ad[a.id]||{};return s+(a.mode==="byProfit"?parseMoneyValue(row.valuation||0):parseMoneyValue(row.principal||0)-parseMoneyValue(row.debt||0));},0);
+        return {ym,inc,exp,ast,bal:inc-exp};
+    });
+    const expBycat = expenseCats.map(c=>({name:c.name,val:parseMoneyValue(expenseData[c.id]?.actual||0)})).filter(x=>x.val>0);
+    const expTotal = expBycat.reduce((s,x)=>s+x.val,0);
+    const PIE_COLORS=["#6366f1","#10b981","#f59e0b","#3b82f6","#ef4444","#a855f7","#14b8a6","#f97316","#64748b"];
+    let cumPct=0;
+    const pieSlices=expBycat.map((x,i)=>{const pct=expTotal>0?x.val/expTotal:0;const start=cumPct;cumPct+=pct;return{...x,pct,start,color:PIE_COLORS[i%PIE_COLORS.length]};});
+    const makePiePath=(s,e,r=40,cx=50,cy=50)=>{
+        if(e-s>=1)return `M ${cx} ${cy-r} A ${r} ${r} 0 1 1 ${cx-0.001} ${cy-r} Z`;
+        const a1=(s*2*Math.PI)-Math.PI/2,a2=(e*2*Math.PI)-Math.PI/2;
+        const x1=cx+r*Math.cos(a1),y1=cy+r*Math.sin(a1),x2=cx+r*Math.cos(a2),y2=cy+r*Math.sin(a2);
+        return `M ${cx} ${cy} L ${x1} ${y1} A ${r} ${r} 0 ${e-s>0.5?1:0} 1 ${x2} ${y2} Z`;
+    };
+    const assetByOwner=["A","B","공용"].map(owner=>({
+        owner,label:ownerLabel(owner),
+        val:assetCats.filter(a=>a.owner===owner).reduce((s,a)=>{const row=assetMonth[a.id]||{};return s+(a.mode==="byProfit"?parseMoneyValue(row.valuation||0):parseMoneyValue(row.principal||0)-parseMoneyValue(row.debt||0));},0)
+    }));
+    const maxBar=chartData.length>0?Math.max(...chartData.map(d=>Math.max(d.inc,d.exp,1))):1;
+    const maxAst=chartData.length>0?Math.max(...chartData.map(d=>Math.max(d.ast,1))):1;
+
+    return <div className="space-y-4 fade-up">
+        <div className="grid grid-cols-2 gap-3">
+            {[{label:"총 수입",val:totalIncome,icon:"fa-arrow-down",color:"text-emerald-600",bg:"bg-emerald-50"},
+              {label:"총 지출",val:totalExpense,icon:"fa-arrow-up",color:"text-red-500",bg:"bg-red-50"}].map(c=>(
+                <div key={c.label} className="bg-white rounded-2xl p-4 shadow-sm border border-slate-100">
+                    <div className={`w-8 h-8 ${c.bg} ${c.color} rounded-xl flex items-center justify-center text-sm mb-2`}><i className={`fa-solid ${c.icon}`}/></div>
+                    <div className="text-[10px] text-slate-400 font-semibold">{c.label}</div>
+                    <div className={`text-base font-extrabold ${c.color}`}>{fmt(c.val)}원</div>
+                </div>
+            ))}
+        </div>
+        <div className="bg-gradient-to-br from-indigo-600 to-indigo-700 rounded-2xl p-5 shadow text-white">
+            <div className="flex justify-between items-start mb-3">
+                <div><div className="text-xs opacity-70 font-semibold">이달 잔액</div>
+                    <div className={`text-2xl font-extrabold mt-0.5 ${balance<0?"text-red-300":"text-white"}`}>{fmtSign(balance)}원</div></div>
+                <div className="text-right"><div className="text-xs opacity-70 font-semibold">저축률</div>
+                    <div className="text-2xl font-extrabold">{savingRate}%</div></div>
+            </div>
+            <ProgressBar value={Math.max(0,balance)} max={totalIncome} color="#fff"/>
+        </div>
+        <div className="bg-white rounded-2xl p-4 shadow-sm border border-slate-100">
+            <div className="flex justify-between items-center mb-3">
+                <div className="text-sm font-extrabold">총 자산</div>
+                <div className="text-lg font-extrabold text-indigo-600">{fmt(totalAsset)}원</div>
+            </div>
+            <div className="mb-3">
+                <div className="flex justify-between text-[10px] text-slate-400 mb-1"><span>{goal.title}</span><span>{goalPct.toFixed(1)}%</span></div>
+                <ProgressBar value={totalAsset} max={goal.amount}/>
+                <div className="text-[10px] text-slate-400 mt-1 text-right">목표: {fmtKorean(goal.amount)}</div>
+            </div>
+            <div className="grid grid-cols-3 gap-2 mt-2">
+                {assetByOwner.map(o=>(
+                    <div key={o.owner} className="bg-slate-50 rounded-xl p-2 text-center">
+                        <div className="text-[10px] text-slate-400 font-semibold">{o.label}</div>
+                        <div className="text-xs font-extrabold text-slate-700 mt-0.5">{fmtKorean(o.val)||"0"}</div>
+                    </div>
+                ))}
+            </div>
+        </div>
+        {expTotal>0&&<div className="bg-white rounded-2xl p-4 shadow-sm border border-slate-100">
+            <div className="text-sm font-extrabold mb-3">이달 지출 구성</div>
+            <div className="flex gap-4 items-center">
+                <svg viewBox="0 0 100 100" className="w-28 h-28 shrink-0">
+                    {pieSlices.map((s,i)=><path key={i} d={makePiePath(s.start,s.start+s.pct)} fill={s.color}/>)}
+                    <circle cx="50" cy="50" r="24" fill="white"/>
+                    <text x="50" y="53" textAnchor="middle" fontSize="9" fontWeight="bold" fill="#475569">{Math.round(totalExpense/10000)}만</text>
+                </svg>
+                <div className="flex-1 space-y-1.5 min-w-0">
+                    {pieSlices.map((s,i)=>(
+                        <div key={i} className="flex items-center gap-2">
+                            <div style={{background:s.color}} className="w-2 h-2 rounded-full shrink-0"/>
+                            <div className="text-[11px] text-slate-600 truncate flex-1">{s.name}</div>
+                            <div className="text-[11px] font-bold text-slate-700 shrink-0">{Math.round(s.pct*100)}%</div>
+                        </div>
+                    ))}
+                </div>
+            </div>
+        </div>}
+        <div className="bg-white rounded-2xl p-4 shadow-sm border border-slate-100">
+            <div className="flex justify-between items-center mb-3">
+                <div className="text-sm font-extrabold">수입/지출 추이</div>
+                <div className="flex gap-1">
+                    {[3,6,12].map(n=>(
+                        <button key={n} onClick={()=>setChartMonths(n)}
+                            className={`text-[10px] px-2 py-0.5 rounded-full font-bold transition cursor-pointer ${chartMonths===n?"bg-indigo-600 text-white":"bg-slate-100 text-slate-500"}`}>{n}개월</button>
+                    ))}
+                </div>
+            </div>
+            <div className="flex items-end gap-1 h-24">
+                {chartData.map((d,i)=>(
+                    <div key={i} className="flex-1 flex flex-col items-center gap-0.5">
+                        <div className="w-full flex gap-0.5 items-end" style={{height:"72px"}}>
+                            <div style={{height:`${(d.inc/maxBar)*100}%`,background:"#10b981"}} className="flex-1 rounded-t-sm min-h-[2px] transition-all duration-500"/>
+                            <div style={{height:`${(d.exp/maxBar)*100}%`,background:"#f87171"}} className="flex-1 rounded-t-sm min-h-[2px] transition-all duration-500"/>
+                        </div>
+                        <div className="text-[8px] text-slate-400 font-semibold">{d.ym.slice(5)}월</div>
+                    </div>
+                ))}
+            </div>
+            <div className="flex gap-3 mt-2">
+                {[["bg-emerald-400","수입"],["bg-red-400","지출"]].map(([c,l])=>(
+                    <div key={l} className="flex items-center gap-1"><div className={`w-2 h-2 rounded-full ${c}`}/><span className="text-[10px] text-slate-400">{l}</span></div>
+                ))}
+            </div>
+        </div>
+        <div className="bg-white rounded-2xl p-4 shadow-sm border border-slate-100">
+            <div className="text-sm font-extrabold mb-3">자산 추이</div>
+            <div className="flex items-end gap-1 h-20">
+                {chartData.map((d,i)=>(
+                    <div key={i} className="flex-1 flex flex-col items-center gap-0.5">
+                        <div className="w-full" style={{height:"60px",display:"flex",alignItems:"flex-end"}}>
+                            <div style={{height:`${(d.ast/maxAst)*100}%`,background:"#6366f1"}} className="w-full rounded-t-sm min-h-[2px] transition-all duration-500"/>
+                        </div>
+                        <div className="text-[8px] text-slate-400 font-semibold">{d.ym.slice(5)}월</div>
+                    </div>
+                ))}
+            </div>
+        </div>
+    </div>;
+}
+
+// ─── 소비/수입 ────────────────────────────────────────────────────────────
+function LedgerTab({selectedMonth,ledgerData,setLedgerData,incomeCats,expenseCats,ownerLabels}) {
+    const ownerLabel = k => ownerLabels[k]||k;
+    const [subTab, setSubTab] = useState("expense");
+    const monthData = ledgerData[selectedMonth]||{};
+    const incomeData = monthData.income||{};
+    const expenseData = monthData.expense||{};
+    const setIncome = (id,val) => setLedgerData(prev=>({...prev,[selectedMonth]:{...(prev[selectedMonth]||{}),income:{...((prev[selectedMonth]||{}).income||{}),[id]:val}}}));
+    const setExpField = (id,field,val) => setLedgerData(prev=>{
+        const old=((prev[selectedMonth]||{}).expense||{})[id]||{};
+        return {...prev,[selectedMonth]:{...(prev[selectedMonth]||{}),expense:{...((prev[selectedMonth]||{}).expense||{}),[id]:{...old,[field]:val}}}};
+    });
+    const totalIncome = incomeCats.reduce((s,c)=>s+parseMoneyValue(incomeData[c.id]||0),0);
+    const totalExpense = expenseCats.reduce((s,c)=>s+parseMoneyValue(expenseData[c.id]?.actual||0),0);
+    const totalTarget = expenseCats.reduce((s,c)=>s+(c.target||0),0);
+    const fixedExp = expenseCats.filter(c=>c.type==="고정비");
+    const varExp = expenseCats.filter(c=>c.type==="변동비");
+
+    return <div className="fade-up">
+        <div className="flex bg-slate-100 rounded-xl p-1 mb-4">
+            {[["expense","지출"],["income","수입"]].map(([k,l])=>(
+                <button key={k} onClick={()=>setSubTab(k)}
+                    className={`flex-1 py-2 text-xs font-extrabold rounded-lg transition cursor-pointer ${subTab===k?"bg-white shadow text-indigo-600":"text-slate-400"}`}>{l}</button>
+            ))}
+        </div>
+        {subTab==="expense"&&<div className="space-y-3">
+            <div className="bg-white rounded-2xl p-4 shadow-sm border border-slate-100 flex justify-between items-center">
+                <div><div className="text-[10px] text-slate-400 font-semibold">이달 총 지출</div>
+                    <div className={`text-xl font-extrabold ${totalExpense>totalTarget?"text-red-500":"text-slate-800"}`}>{fmt(totalExpense)}원</div></div>
+                <div className="text-right"><div className="text-[10px] text-slate-400 font-semibold">예산 대비</div>
+                    <div className={`text-sm font-extrabold ${totalExpense>totalTarget?"text-red-500":"text-emerald-600"}`}>
+                        {totalExpense>totalTarget?`+${fmt(totalExpense-totalTarget)}`:`-${fmt(totalTarget-totalExpense)}`}원</div></div>
+            </div>
+            {[["고정비",fixedExp,"bg-slate-400","#6366f1"],["변동비",varExp,"bg-amber-400","#f59e0b"]].map(([label,cats,dotCls,barColor])=>
+                cats.length>0&&<div key={label} className="bg-white rounded-2xl shadow-sm border border-slate-100 overflow-hidden">
+                    <div className="px-4 pt-3 pb-2 border-b border-slate-50 flex items-center gap-2">
+                        <div className={`w-1.5 h-4 ${dotCls} rounded-full`}/><span className="text-xs font-extrabold text-slate-600">{label}</span>
+                    </div>
+                    {cats.map(c=>{
+                        const row=expenseData[c.id]||{};
+                        const actual=parseMoneyValue(row.actual||0);
+                        const over=actual>c.target;
+                        return <div key={c.id} className="px-4 py-3 border-b border-slate-50 last:border-0">
+                            <div className="flex justify-between items-center mb-1.5">
+                                <span className="text-xs font-bold text-slate-700">{c.name}</span>
+                                <span className="text-[10px] text-slate-400">예산 {fmt(c.target)}원</span>
+                            </div>
+                            <MoneyInput value={row.actual||0} onChange={v=>setExpField(c.id,"actual",v)} placeholder={`${fmt(c.target)}`}
+                                className={`w-full px-3 py-2 border rounded-xl text-sm font-bold bg-slate-50 ${over?"border-red-300 text-red-600":"border-slate-200 text-slate-800"}`}/>
+                            <ProgressBar value={actual} max={c.target} color={over?"#ef4444":barColor}/>
+                            <input type="text" value={row.memo||""} onChange={e=>setExpField(c.id,"memo",e.target.value)} placeholder="메모"
+                                className="mt-1.5 w-full px-2 py-1 text-[10px] text-slate-500 bg-transparent border-b border-slate-100 outline-none"/>
+                        </div>;
+                    })}
+                </div>
+            )}
+        </div>}
+        {subTab==="income"&&<div className="space-y-3">
+            <div className="bg-white rounded-2xl p-4 shadow-sm border border-slate-100">
+                <div className="text-[10px] text-slate-400 font-semibold">이달 총 수입</div>
+                <div className="text-xl font-extrabold text-emerald-600">{fmt(totalIncome)}원</div>
+            </div>
+            <div className="bg-white rounded-2xl shadow-sm border border-slate-100 overflow-hidden">
+                {incomeCats.map(c=>(
+                    <div key={c.id} className="px-4 py-3 border-b border-slate-50 last:border-0">
+                        <div className="flex items-center gap-2 mb-2">
+                            <i className={`fa-solid ${c.owner==="A"?"fa-user text-sky-500":c.owner==="B"?"fa-user text-pink-500":"fa-users text-slate-400"} text-xs`}/>
+                            <span className="text-xs font-bold">{c.name}</span>
+                            <span className="text-[10px] text-slate-400">({ownerLabel(c.owner)})</span>
+                        </div>
+                        <MoneyInput value={parseMoneyValue(incomeData[c.id]||0)} onChange={v=>setIncome(c.id,v)} placeholder="0"
+                            className="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm font-bold bg-slate-50 text-slate-800"/>
+                        {incomeData[c.id]>0&&<div className="text-[10px] text-slate-400 mt-1">{fmtKorean(incomeData[c.id])}</div>}
+                    </div>
+                ))}
+            </div>
+        </div>}
+    </div>;
+}
+
+// ─── 자산 ─────────────────────────────────────────────────────────────────
+function AssetTab({selectedMonth,assetValues,setAssetValues,assetCats,ownerLabels}) {
+    const ownerLabel = k => ownerLabels[k]||k;
+    const monthAsset = assetValues[selectedMonth]||{};
+    const [expandedId, setExpandedId] = useState(null);
+    const setField = (id,field,val) => setAssetValues(prev=>({...prev,[selectedMonth]:{...(prev[selectedMonth]||{}),[id]:{...((prev[selectedMonth]||{})[id]||{}),[field]:val}}}));
+    const totalNet = assetCats.reduce((s,a)=>{const row=monthAsset[a.id]||{};return s+(a.mode==="byProfit"?parseMoneyValue(row.valuation||0):parseMoneyValue(row.principal||0)-parseMoneyValue(row.debt||0));},0);
+    const grouped = ["A","B","공용"].map(owner=>({
+        owner,label:ownerLabel(owner),
+        cats:assetCats.filter(a=>a.owner===owner),
+        total:assetCats.filter(a=>a.owner===owner).reduce((s,a)=>{const row=monthAsset[a.id]||{};return s+(a.mode==="byProfit"?parseMoneyValue(row.valuation||0):parseMoneyValue(row.principal||0)-parseMoneyValue(row.debt||0));},0)
+    }));
+    return <div className="space-y-4 fade-up">
+        <div className="bg-gradient-to-br from-indigo-600 to-indigo-700 rounded-2xl p-5 text-white shadow">
+            <div className="text-xs opacity-70 font-semibold">총 순자산 ({selectedMonth})</div>
+            <div className="text-3xl font-extrabold mt-1">{fmt(totalNet)}원</div>
+            <div className="text-xs opacity-60 mt-1">{fmtKorean(totalNet)}</div>
+        </div>
+        {grouped.map(g=>g.cats.length===0?null:(
+            <div key={g.owner} className="bg-white rounded-2xl shadow-sm border border-slate-100 overflow-hidden">
+                <div className="px-4 pt-3 pb-2 border-b border-slate-50 flex justify-between items-center">
+                    <div className="flex items-center gap-2">
+                        <i className={`fa-solid ${g.owner==="A"?"fa-user text-sky-500":g.owner==="B"?"fa-user text-pink-500":"fa-users text-slate-400"} text-xs`}/>
+                        <span className="text-xs font-extrabold text-slate-700">{g.label}</span>
+                    </div>
+                    <span className="text-xs font-bold text-indigo-600">{fmt(g.total)}원</span>
+                </div>
+                {g.cats.map(a=>{
+                    const row=monthAsset[a.id]||{};
+                    const netVal=a.mode==="byProfit"?parseMoneyValue(row.valuation||0):parseMoneyValue(row.principal||0)-parseMoneyValue(row.debt||0);
+                    const profit=a.mode==="byProfit"?parseMoneyValue(row.profit||0):null;
+                    const isExp=expandedId===a.id;
+                    return <div key={a.id} className="border-b border-slate-50 last:border-0">
+                        <button onClick={()=>setExpandedId(isExp?null:a.id)}
+                            className="w-full px-4 py-3 flex justify-between items-center cursor-pointer hover:bg-slate-50 transition">
+                            <div className="flex items-center gap-2 min-w-0">
+                                <div style={{background:ASSET_COLORS[a.category]+"22",color:ASSET_COLORS[a.category]}} className="w-7 h-7 rounded-lg flex items-center justify-center text-xs shrink-0">
+                                    <i className="fa-solid fa-coins"/>
+                                </div>
+                                <div className="min-w-0">
+                                    <div className="text-xs font-bold text-slate-700 truncate">{a.name}</div>
+                                    <div className="text-[10px] text-slate-400">{a.category}</div>
+                                </div>
+                            </div>
+                            <div className="text-right shrink-0 ml-2">
+                                <div className="text-sm font-extrabold text-slate-800">{fmt(netVal)}원</div>
+                                {profit!==null&&profit!==0&&<div className={`text-[10px] font-bold ${profit>0?"text-red-500":"text-blue-500"}`}>{fmtSign(profit)}원</div>}
+                            </div>
+                        </button>
+                        {isExp&&<div className="px-4 pb-3 bg-slate-50 space-y-2">
+                            {a.mode==="byPrincipal"?<div className="grid grid-cols-2 gap-2">
+                                <div><div className="text-[10px] text-slate-400 mb-1">원금/잔액</div>
+                                    <MoneyInput value={parseMoneyValue(row.principal||0)} onChange={v=>setField(a.id,"principal",v)} className="w-full px-2 py-1.5 border border-slate-200 rounded-lg text-xs font-bold bg-white"/></div>
+                                <div><div className="text-[10px] text-slate-400 mb-1">부채</div>
+                                    <MoneyInput value={parseMoneyValue(row.debt||0)} onChange={v=>setField(a.id,"debt",v)} className="w-full px-2 py-1.5 border border-slate-200 rounded-lg text-xs font-bold bg-white"/></div>
+                            </div>:<div className="grid grid-cols-2 gap-2">
+                                <div><div className="text-[10px] text-slate-400 mb-1">평가금</div>
+                                    <MoneyInput value={parseMoneyValue(row.valuation||0)} onChange={v=>setField(a.id,"valuation",v)} className="w-full px-2 py-1.5 border border-slate-200 rounded-lg text-xs font-bold bg-white"/></div>
+                                <div><div className="text-[10px] text-slate-400 mb-1">수익금</div>
+                                    <MoneyInput value={parseMoneyValue(row.profit||0)} onChange={v=>setField(a.id,"profit",v)} className="w-full px-2 py-1.5 border border-slate-200 rounded-lg text-xs font-bold bg-white"/></div>
+                            </div>}
+                            <input type="text" value={row.memo||""} onChange={e=>setField(a.id,"memo",e.target.value)} placeholder="메모"
+                                className="w-full px-2 py-1 text-[10px] text-slate-500 bg-white border border-slate-100 rounded-lg outline-none"/>
+                        </div>}
+                    </div>;
+                })}
+            </div>
+        ))}
+    </div>;
+}
+
+// ─── 설정 ─────────────────────────────────────────────────────────────────
+function SettingsTab({ownerLabels,setOwnerLabels,incomeCats,setIncomeCats,expenseCats,setExpenseCats,assetCats,setAssetCats,goal,setGoal,showToast,ledgerData,assetValues,accessCode,onLogout}) {
+    const [sub, setSub] = useState("owners");
+    const ownerLabel = k => ownerLabels[k]||k;
+    const [confirmState, setConfirmState] = useState(null);
+    const addExpCat = () => setExpenseCats(p=>[...p,{id:`cat_${Date.now()}`,name:"새 항목",type:"변동비",target:100000}]);
+    const delExpCat = id => setExpenseCats(p=>p.filter(c=>c.id!==id));
+    const updateExpCat = (id,f,v) => setExpenseCats(p=>p.map(c=>c.id===id?{...c,[f]:v}:c));
+    const addIncCat = () => setIncomeCats(p=>[...p,{id:`inc_${Date.now()}`,name:"새 수입",owner:"A"}]);
+    const delIncCat = id => setIncomeCats(p=>p.filter(c=>c.id!==id));
+    const updateIncCat = (id,f,v) => setIncomeCats(p=>p.map(c=>c.id===id?{...c,[f]:v}:c));
+    const addAstCat = () => setAssetCats(p=>[...p,{id:`ast_${Date.now()}`,owner:"A",category:"현금",name:"새 계좌",mode:"byPrincipal"}]);
+    const delAstCat = id => setAssetCats(p=>p.filter(c=>c.id!==id));
+    const updateAstCat = (id,f,v) => setAssetCats(p=>p.map(c=>c.id===id?{...c,[f]:v}:c));
+    const exportData = () => {
+        const blob=new Blob([JSON.stringify({ledgerData,assetValues,ownerLabels,incomeCats,expenseCats,assetCats,goal},null,2)],{type:"application/json"});
+        const url=URL.createObjectURL(blob);
+        const a=document.createElement("a");a.href=url;a.download=`가계부_백업_${new Date().toISOString().slice(0,10)}.json`;a.click();URL.revokeObjectURL(url);
+        showToast("백업 파일이 다운로드됐어요");
+    };
+    return <div className="fade-up">
+        <div className="flex gap-1 mb-4 overflow-x-auto pb-1">
+            {[["owners","소유자"],["expense","지출항목"],["income","수입항목"],["asset","자산항목"],["goal","목표설정"],["data","데이터"]].map(([k,l])=>(
+                <button key={k} onClick={()=>setSub(k)}
+                    className={`shrink-0 text-[11px] px-3 py-1.5 rounded-full font-bold transition cursor-pointer ${sub===k?"bg-indigo-600 text-white":"bg-slate-100 text-slate-500"}`}>{l}</button>
+            ))}
+        </div>
+        {sub==="owners"&&<div className="bg-white rounded-2xl shadow-sm border border-slate-100 p-4 space-y-3">
+            <div className="text-xs font-extrabold text-slate-600 mb-2">소유자 이름 설정</div>
+            {["A","B","공용"].map(k=>(
+                <div key={k} className="flex items-center gap-3">
+                    <div className={`w-8 h-8 rounded-xl flex items-center justify-center text-xs ${k==="A"?"bg-sky-50 text-sky-500":k==="B"?"bg-pink-50 text-pink-500":"bg-slate-100 text-slate-500"}`}>
+                        <i className={`fa-solid ${k==="공용"?"fa-users":"fa-user"}`}/>
+                    </div>
+                    <input value={ownerLabels[k]||k} onChange={e=>setOwnerLabels(p=>({...p,[k]:e.target.value}))}
+                        className="flex-1 px-3 py-2 border border-slate-200 rounded-xl text-sm font-bold ring-focus"/>
+                </div>
+            ))}
+            <div className="pt-3 border-t border-slate-50">
+                <div className="text-[10px] text-slate-400 mb-2">현재 공유 코드</div>
+                <div className="flex items-center gap-2">
+                    <div className="flex-1 px-3 py-2 bg-slate-50 rounded-xl text-sm font-bold text-indigo-600 border border-slate-100">{accessCode}</div>
+                    <button onClick={()=>{navigator.clipboard?.writeText(accessCode);showToast("코드 복사됐어요");}}
+                        className="w-9 h-9 bg-indigo-50 text-indigo-600 rounded-xl flex items-center justify-center cursor-pointer hover:bg-indigo-100 transition">
+                        <i className="fa-solid fa-copy text-xs"/>
+                    </button>
+                </div>
+            </div>
+        </div>}
+        {sub==="expense"&&<div className="space-y-2">
+            {expenseCats.map(c=>(
+                <div key={c.id} className="bg-white rounded-2xl shadow-sm border border-slate-100 p-3 space-y-2">
+                    <div className="flex gap-2">
+                        <input value={c.name} onChange={e=>updateExpCat(c.id,"name",e.target.value)} className="flex-1 px-2 py-1.5 border border-slate-200 rounded-lg text-xs font-bold ring-focus" placeholder="항목명"/>
+                        <select value={c.type} onChange={e=>updateExpCat(c.id,"type",e.target.value)} className="px-2 py-1.5 border border-slate-200 rounded-lg text-xs font-bold bg-white ring-focus">
+                            <option>고정비</option><option>변동비</option>
+                        </select>
+                        <button onClick={()=>delExpCat(c.id)} className="w-8 h-8 flex items-center justify-center bg-red-50 text-red-400 rounded-lg cursor-pointer hover:bg-red-100 transition">
+                            <i className="fa-solid fa-trash text-xs"/>
+                        </button>
+                    </div>
+                    <div className="flex items-center gap-2">
+                        <span className="text-[10px] text-slate-400 shrink-0">월 예산</span>
+                        <MoneyInput value={c.target} onChange={v=>updateExpCat(c.id,"target",v)} className="flex-1 px-2 py-1 border border-slate-200 rounded-lg text-xs font-bold ring-focus"/>
+                        <span className="text-[10px] text-slate-400 shrink-0">원</span>
+                    </div>
+                </div>
+            ))}
+            <button onClick={addExpCat} className="w-full py-3 bg-indigo-50 text-indigo-600 font-bold text-xs rounded-2xl cursor-pointer hover:bg-indigo-100 transition flex items-center justify-center gap-1">
+                <i className="fa-solid fa-plus"/> 항목 추가
+            </button>
+        </div>}
+        {sub==="income"&&<div className="space-y-2">
+            {incomeCats.map(c=>(
+                <div key={c.id} className="bg-white rounded-2xl shadow-sm border border-slate-100 p-3 flex gap-2">
+                    <input value={c.name} onChange={e=>updateIncCat(c.id,"name",e.target.value)} className="flex-1 px-2 py-1.5 border border-slate-200 rounded-lg text-xs font-bold ring-focus"/>
+                    <select value={c.owner} onChange={e=>updateIncCat(c.id,"owner",e.target.value)} className="px-2 py-1.5 border border-slate-200 rounded-lg text-xs font-bold bg-white ring-focus">
+                        <option value="A">{ownerLabel("A")}</option><option value="B">{ownerLabel("B")}</option><option value="공용">공용</option>
+                    </select>
+                    <button onClick={()=>delIncCat(c.id)} className="w-8 h-8 flex items-center justify-center bg-red-50 text-red-400 rounded-lg cursor-pointer hover:bg-red-100 transition">
+                        <i className="fa-solid fa-trash text-xs"/>
+                    </button>
+                </div>
+            ))}
+            <button onClick={addIncCat} className="w-full py-3 bg-indigo-50 text-indigo-600 font-bold text-xs rounded-2xl cursor-pointer hover:bg-indigo-100 transition flex items-center justify-center gap-1">
+                <i className="fa-solid fa-plus"/> 항목 추가
+            </button>
+        </div>}
+        {sub==="asset"&&<div className="space-y-2">
+            {assetCats.map(a=>(
+                <div key={a.id} className="bg-white rounded-2xl shadow-sm border border-slate-100 p-3 space-y-2">
+                    <div className="flex gap-2">
+                        <input value={a.name} onChange={e=>updateAstCat(a.id,"name",e.target.value)} className="flex-1 px-2 py-1.5 border border-slate-200 rounded-lg text-xs font-bold ring-focus"/>
+                        <button onClick={()=>delAstCat(a.id)} className="w-8 h-8 flex items-center justify-center bg-red-50 text-red-400 rounded-lg cursor-pointer hover:bg-red-100 transition">
+                            <i className="fa-solid fa-trash text-xs"/>
+                        </button>
+                    </div>
+                    <div className="flex gap-2">
+                        <select value={a.owner} onChange={e=>updateAstCat(a.id,"owner",e.target.value)} className="flex-1 px-2 py-1.5 border border-slate-200 rounded-lg text-xs font-bold bg-white ring-focus">
+                            <option value="A">{ownerLabel("A")}</option><option value="B">{ownerLabel("B")}</option><option value="공용">공용</option>
+                        </select>
+                        <select value={a.category} onChange={e=>updateAstCat(a.id,"category",e.target.value)} className="flex-1 px-2 py-1.5 border border-slate-200 rounded-lg text-xs font-bold bg-white ring-focus">
+                            {Object.keys(ASSET_COLORS).map(k=><option key={k}>{k}</option>)}
+                        </select>
+                    </div>
+                    <div className="flex gap-2 items-center">
+                        <span className="text-[10px] text-slate-400 shrink-0">입력방식</span>
+                        <select value={a.mode} onChange={e=>updateAstCat(a.id,"mode",e.target.value)} className="flex-1 px-2 py-1.5 border border-slate-200 rounded-lg text-xs font-bold bg-white ring-focus">
+                            <option value="byPrincipal">원금+부채</option><option value="byProfit">평가금+수익금</option>
+                        </select>
+                    </div>
+                </div>
+            ))}
+            <button onClick={addAstCat} className="w-full py-3 bg-indigo-50 text-indigo-600 font-bold text-xs rounded-2xl cursor-pointer hover:bg-indigo-100 transition flex items-center justify-center gap-1">
+                <i className="fa-solid fa-plus"/> 자산 추가
+            </button>
+        </div>}
+        {sub==="goal"&&<div className="bg-white rounded-2xl shadow-sm border border-slate-100 p-4 space-y-4">
+            <div className="text-xs font-extrabold text-slate-600">자산 목표 설정</div>
+            <div><div className="text-[10px] text-slate-400 mb-1">목표 이름</div>
+                <input value={goal.title} onChange={e=>setGoal(p=>({...p,title:e.target.value}))} className="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm font-bold ring-focus"/></div>
+            <div><div className="text-[10px] text-slate-400 mb-1">목표 금액</div>
+                <MoneyInput value={goal.amount} onChange={v=>setGoal(p=>({...p,amount:v}))} className="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm font-bold ring-focus"/>
+                {goal.amount>0&&<div className="text-[10px] text-indigo-400 mt-1">{fmtKorean(goal.amount)}</div>}</div>
+            <div className="grid grid-cols-2 gap-3">
+                <div><div className="text-[10px] text-slate-400 mb-1">목표 연도</div>
+                    <input type="number" value={goal.year} onChange={e=>setGoal(p=>({...p,year:Number(e.target.value)}))} className="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm font-bold ring-focus"/></div>
+                <div><div className="text-[10px] text-slate-400 mb-1">목표 월</div>
+                    <select value={goal.month} onChange={e=>setGoal(p=>({...p,month:Number(e.target.value)}))} className="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm font-bold bg-white ring-focus">
+                        {Array.from({length:12},(_,i)=><option key={i+1} value={i+1}>{i+1}월</option>)}
+                    </select></div>
+            </div>
+        </div>}
+        {sub==="data"&&<div className="space-y-3">
+            <div className="bg-white rounded-2xl shadow-sm border border-slate-100 p-4 space-y-3">
+                <div className="text-xs font-extrabold text-slate-600">데이터 관리</div>
+                <button onClick={exportData} className="w-full py-3 bg-indigo-50 text-indigo-600 font-bold text-sm rounded-xl cursor-pointer hover:bg-indigo-100 transition flex items-center justify-center gap-2">
+                    <i className="fa-solid fa-download"/> JSON 백업 다운로드
+                </button>
+                <button onClick={onLogout} className="w-full py-3 bg-slate-50 text-slate-500 font-bold text-sm rounded-xl cursor-pointer hover:bg-slate-100 transition flex items-center justify-center gap-2">
+                    <i className="fa-solid fa-right-from-bracket"/> 다른 코드로 전환
+                </button>
+                <button onClick={()=>setConfirmState("reset")} className="w-full py-3 bg-red-50 text-red-500 font-bold text-sm rounded-xl cursor-pointer hover:bg-red-100 transition flex items-center justify-center gap-2">
+                    <i className="fa-solid fa-trash"/> 모든 데이터 초기화
+                </button>
+                <div className="text-[10px] text-slate-400 leading-relaxed pt-1 border-t border-slate-50">
+                    데이터는 Supabase 클라우드에 실시간 저장돼요. 같은 코드를 입력하면 어느 기기에서든 동기화됩니다.
+                </div>
+            </div>
+            <Modal open={confirmState==="reset"} title="정말 초기화할까요?" message="모든 수입/지출/자산 기록이 영구 삭제됩니다. 되돌릴 수 없어요."
+                onConfirm={async()=>{await saveToSupabase(accessCode,{});window.location.reload();}}
+                onCancel={()=>setConfirmState(null)}/>
+        </div>}
+    </div>;
+}
+
+// ─── 메인 앱 ──────────────────────────────────────────────────────────────
+function App() {
+    const [accessCode, setAccessCode] = useState(() => localStorage.getItem(LOCAL_CODE_KEY)||"");
+    const [isLoggedIn, setIsLoggedIn] = useState(() => !!localStorage.getItem(LOCAL_CODE_KEY));
+    const [activeTab, setActiveTab] = useState("dashboard");
+    const [selectedMonth, setSelectedMonth] = useState(getCurrentYM());
+    const [showMonthPicker, setShowMonthPicker] = useState(false);
+    const [chartMonths, setChartMonths] = useState(6);
+    const [toastMsg, setToastMsg] = useState("");
+    const [syncStatus, setSyncStatus] = useState("synced"); // synced | saving | error
+    const saveTimer = useRef(null);
+
+    const [ownerLabels, setOwnerLabels] = useState(DEFAULT_OWNER_LABELS);
+    const [incomeCats, setIncomeCats] = useState(DEFAULT_INCOME_CATS);
+    const [expenseCats, setExpenseCats] = useState(DEFAULT_EXPENSE_CATS);
+    const [assetCats, setAssetCats] = useState(DEFAULT_ASSET_CATS);
+    const [goal, setGoal] = useState(DEFAULT_GOAL);
+    const [ledgerData, setLedgerData] = useState({});
+    const [assetValues, setAssetValues] = useState({});
+    const [loaded, setLoaded] = useState(false);
+
+    const showToast = (msg) => { setToastMsg(msg); setTimeout(()=>setToastMsg(""),2200); };
+
+    const getAppData = () => ({ ownerLabels, incomeCats, expenseCats, assetCats, goal, ledgerData, assetValues });
+
+    const applyData = (data) => {
+        if (!data) return;
+        if (data.ownerLabels) setOwnerLabels(data.ownerLabels);
+        if (data.incomeCats) setIncomeCats(data.incomeCats);
+        if (data.expenseCats) setExpenseCats(data.expenseCats);
+        if (data.assetCats) setAssetCats(data.assetCats);
+        if (data.goal) setGoal(data.goal);
+        if (data.ledgerData) setLedgerData(data.ledgerData);
+        if (data.assetValues) setAssetValues(data.assetValues);
+    };
+
+    const handleLogin = async (code) => {
+        const remote = await loadFromSupabase(code);
+        if (remote) applyData(remote);
+        localStorage.setItem(LOCAL_CODE_KEY, code);
+        setAccessCode(code);
+        setIsLoggedIn(true);
+        setLoaded(true);
+    };
+
+    const handleLogout = () => {
+        localStorage.removeItem(LOCAL_CODE_KEY);
+        setIsLoggedIn(false);
+        setAccessCode("");
+        setLoaded(false);
+    };
+
+    // 자동 저장 (디바운스 1.5초)
+    useEffect(() => {
+        if (!loaded || !accessCode) return;
+        setSyncStatus("saving");
+        if (saveTimer.current) clearTimeout(saveTimer.current);
+        saveTimer.current = setTimeout(async () => {
+            try {
+                await saveToSupabase(accessCode, getAppData());
+                setSyncStatus("synced");
+            } catch(e) {
+                setSyncStatus("error");
+                showToast("저장 실패 — 네트워크를 확인해줘");
+            }
+        }, 1500);
+        return () => clearTimeout(saveTimer.current);
+    }, [ownerLabels,incomeCats,expenseCats,assetCats,goal,ledgerData,assetValues]);
+
+    const months12 = useMemo(() => gen12Months(selectedMonth), [selectedMonth]);
+
+    const TABS = [
+        {key:"dashboard",icon:"fa-chart-pie",label:"대시보드"},
+        {key:"ledger",icon:"fa-calculator",label:"소비/수입"},
+        {key:"asset",icon:"fa-wallet",label:"자산 기록"},
+        {key:"settings",icon:"fa-gear",label:"설정"},
+    ];
+
+    if (!isLoggedIn) return <LoginScreen onLogin={handleLogin}/>;
+
+    if (!loaded) return (
+        <div className="min-h-screen flex items-center justify-center bg-slate-100">
+            <div className="text-slate-400 text-sm font-bold"><i className="fa-solid fa-spinner fa-spin mr-2"/>불러오는 중...</div>
+        </div>
+    );
+
+    return (
+        <div className="max-w-md mx-auto min-h-screen flex flex-col bg-slate-100 relative">
+            <header className="bg-white border-b border-slate-100 px-4 shrink-0 z-30 shadow-sm">
+                <div className="flex items-center justify-between py-3">
+                    <div className="flex items-center gap-2">
+                        <div className="w-8 h-8 bg-indigo-600 rounded-xl flex items-center justify-center">
+                            <i className="fa-solid fa-piggy-bank text-white text-sm"/>
+                        </div>
+                        <div>
+                            <div className="text-sm font-extrabold text-slate-800">우리 부부 가계부</div>
+                            <div className="flex items-center gap-1">
+                                <div className={`w-1.5 h-1.5 rounded-full ${syncStatus==="synced"?"bg-emerald-400":syncStatus==="saving"?"bg-amber-400":"bg-red-400"}`}/>
+                                <span className="text-[9px] text-slate-400">{syncStatus==="synced"?"저장됨":syncStatus==="saving"?"저장 중...":"저장 실패"}</span>
+                            </div>
+                        </div>
+                    </div>
+                    <button onClick={()=>setShowMonthPicker(p=>!p)}
+                        className="flex items-center gap-1.5 bg-indigo-50 text-indigo-600 px-3 py-1.5 rounded-xl text-xs font-extrabold cursor-pointer hover:bg-indigo-100 transition">
+                        <i className="fa-solid fa-calendar-days text-xs"/>
+                        {selectedMonth.replace("-","년 ")}월
+                        <i className={`fa-solid fa-chevron-${showMonthPicker?"up":"down"} text-[9px]`}/>
+                    </button>
+                </div>
+                {showMonthPicker&&<div className="pb-3 overflow-x-auto">
+                    <div className="flex gap-1.5 w-max">
+                        {months12.map(m=>(
+                            <button key={m} onClick={()=>{setSelectedMonth(m);setShowMonthPicker(false);}}
+                                className={`shrink-0 px-3 py-1.5 rounded-xl text-[11px] font-extrabold cursor-pointer transition ${m===selectedMonth?"bg-indigo-600 text-white":"bg-slate-100 text-slate-500 hover:bg-slate-200"}`}>
+                                {m.slice(5)}월
+                            </button>
+                        ))}
+                    </div>
+                </div>}
+            </header>
+            <main className="flex-1 overflow-y-auto px-4 py-4">
+                {activeTab==="dashboard"&&<DashboardTab selectedMonth={selectedMonth} ledgerData={ledgerData} assetValues={assetValues} assetCats={assetCats} incomeCats={incomeCats} expenseCats={expenseCats} goal={goal} ownerLabels={ownerLabels} chartMonths={chartMonths} setChartMonths={setChartMonths}/>}
+                {activeTab==="ledger"&&<LedgerTab selectedMonth={selectedMonth} ledgerData={ledgerData} setLedgerData={setLedgerData} incomeCats={incomeCats} expenseCats={expenseCats} ownerLabels={ownerLabels}/>}
+                {activeTab==="asset"&&<AssetTab selectedMonth={selectedMonth} assetValues={assetValues} setAssetValues={setAssetValues} assetCats={assetCats} ownerLabels={ownerLabels}/>}
+                {activeTab==="settings"&&<SettingsTab ownerLabels={ownerLabels} setOwnerLabels={setOwnerLabels} incomeCats={incomeCats} setIncomeCats={setIncomeCats} expenseCats={expenseCats} setExpenseCats={setExpenseCats} assetCats={assetCats} setAssetCats={setAssetCats} goal={goal} setGoal={setGoal} showToast={showToast} ledgerData={ledgerData} assetValues={assetValues} accessCode={accessCode} onLogout={handleLogout}/>}
+            </main>
+            <footer className="bg-white border-t border-slate-200 grid grid-cols-4 py-3 px-1 shadow-[0_-8px_20px_rgba(0,0,0,0.05)] shrink-0 z-30">
+                {TABS.map(t=>(
+                    <button key={t.key} onClick={()=>setActiveTab(t.key)}
+                        className={`flex flex-col items-center gap-1 transition cursor-pointer select-none ${activeTab===t.key?"text-indigo-600":"text-slate-400 hover:text-slate-600"}`}>
+                        <i className={`fa-solid ${t.icon} text-base`}/>
+                        <span className={`text-[10px] ${activeTab===t.key?"font-extrabold":"font-semibold"}`}>{t.label}</span>
+                        {activeTab===t.key&&<div className="w-1 h-1 bg-indigo-600 rounded-full -mt-0.5"/>}
+                    </button>
+                ))}
+            </footer>
+            {toastMsg&&<div className="fixed bottom-24 left-1/2 -translate-x-1/2 z-50 toast-in">
+                <div className="bg-slate-800 text-white text-xs font-bold px-4 py-2.5 rounded-2xl shadow-lg whitespace-nowrap">
+                    <i className="fa-solid fa-check mr-1.5 text-emerald-400"/>{toastMsg}
+                </div>
+            </div>}
+        </div>
+    );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App/>);
+</script>
+</body>
+</html>
